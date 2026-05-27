@@ -32,7 +32,8 @@ import { KbChunkModel, KbDocumentModel } from "@/models";
 import { describe, expect, test } from "@/test";
 
 // Import after mocks are set up
-import { embeddingService } from "./embedder";
+import { embeddingService, getEmbeddingErrorCode } from "./embedder";
+import { OpenAIEmbeddingError } from "./embedding-clients";
 
 function makeFakeEmbedding(seed: number): number[] {
   return Array.from({ length: 1536 }, (_, i) => (seed + i) * 0.001);
@@ -145,6 +146,7 @@ describe("EmbeddingService", () => {
 
     const updated = await KbDocumentModel.findById(doc.id);
     expect(updated?.embeddingStatus).toBe("failed");
+    expect(updated?.embeddingError).toBe("unknown");
   });
 
   test("no chunks marks document as completed with chunkCount 0", async ({
@@ -247,6 +249,7 @@ describe("EmbeddingService", () => {
 
     const updated = await KbDocumentModel.findById(doc.id);
     expect(updated?.embeddingStatus).toBe("completed");
+    expect(updated?.embeddingError).toBeNull();
     expect(mockEmbeddingsCreate).toHaveBeenCalledTimes(2);
   });
 
@@ -293,6 +296,7 @@ describe("EmbeddingService", () => {
 
     const updated = await KbDocumentModel.findById(doc.id);
     expect(updated?.embeddingStatus).toBe("failed");
+    expect(updated?.embeddingError).toBe("provider_unavailable");
     expect(mockEmbeddingsCreate).toHaveBeenCalledTimes(3);
   });
 
@@ -454,10 +458,34 @@ describe("EmbeddingService", () => {
 
     const updated1 = await KbDocumentModel.findById(doc1.id);
     expect(updated1?.embeddingStatus).toBe("failed");
+    expect(updated1?.embeddingError).toBe("unknown");
 
     // doc2 had no chunks, so it completes regardless
     const updated2 = await KbDocumentModel.findById(doc2.id);
     expect(updated2?.embeddingStatus).toBe("completed");
+    expect(updated2?.embeddingError).toBeNull();
     expect(updated2?.chunkCount).toBe(0);
+  });
+
+  test("classifies provider embedding failures for UI error hints", () => {
+    expect(
+      getEmbeddingErrorCode(new OpenAIEmbeddingError(401, "Invalid API key")),
+    ).toBe("auth_error");
+    expect(
+      getEmbeddingErrorCode(new OpenAIEmbeddingError(429, "Rate limited")),
+    ).toBe("rate_limited");
+    expect(
+      getEmbeddingErrorCode(
+        new OpenAIEmbeddingError(400, "Model dimensions mismatch"),
+      ),
+    ).toBe("model_or_dimension_mismatch");
+    expect(
+      getEmbeddingErrorCode(
+        new OpenAIEmbeddingError(400, "Image inputs are unsupported"),
+      ),
+    ).toBe("unsupported_input");
+    expect(getEmbeddingErrorCode(new Error("invalid response shape"))).toBe(
+      "invalid_response",
+    );
   });
 });

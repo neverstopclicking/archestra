@@ -33876,6 +33876,7 @@ export type GetConnectorFilesResponses = {
             processingStatus: string;
             processingError: string | null;
             embeddingStatus: 'pending' | 'processing' | 'completed' | 'failed';
+            embeddingError: 'auth_error' | 'rate_limited' | 'model_or_dimension_mismatch' | 'unsupported_input' | 'provider_unavailable' | 'invalid_response' | 'unknown' | null;
         }>;
         pagination: {
             currentPage: number;
@@ -34161,6 +34162,7 @@ export type GetConnectorFileResponses = {
         processingStatus: string;
         processingError: string | null;
         embeddingStatus: 'pending' | 'processing' | 'completed' | 'failed';
+        embeddingError: 'auth_error' | 'rate_limited' | 'model_or_dimension_mismatch' | 'unsupported_input' | 'provider_unavailable' | 'invalid_response' | 'unknown' | null;
     };
 };
 

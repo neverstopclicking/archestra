@@ -37,10 +37,12 @@ function FileStatusBadge({
   processingStatus,
   embeddingStatus,
   processingError,
+  embeddingError,
 }: {
   processingStatus?: string;
   embeddingStatus: string;
   processingError?: string | null;
+  embeddingError?: string | null;
 }) {
   if (processingStatus && processingStatus !== "completed") {
     const variants = {
@@ -95,12 +97,12 @@ function FileStatusBadge({
     failed: "Failed",
   };
 
-  return (
+  const badge = (
     <Badge
       variant={
         variants[embeddingStatus as keyof typeof variants] ?? "secondary"
       }
-      className="capitalize text-xs"
+      className={`capitalize text-xs ${embeddingStatus === "failed" ? "cursor-help" : ""}`}
     >
       {embeddingStatus === "processing" && (
         <Loader2 className="h-3 w-3 mr-1 animate-spin" />
@@ -108,6 +110,39 @@ function FileStatusBadge({
       {labels[embeddingStatus as keyof typeof labels] ?? embeddingStatus}
     </Badge>
   );
+
+  if (embeddingStatus !== "failed") return badge;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{badge}</TooltipTrigger>
+      <TooltipContent>
+        {formatEmbeddingError(embeddingError) ??
+          "Embedding failed. Check the configured embedding model and provider."}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function formatEmbeddingError(error?: string | null): string | null {
+  switch (error) {
+    case "auth_error":
+      return "Embedding failed because the provider rejected the configured credentials.";
+    case "rate_limited":
+      return "Embedding failed because the provider rate limit was exceeded.";
+    case "model_or_dimension_mismatch":
+      return "Embedding failed because the configured model or dimensions do not match the index.";
+    case "unsupported_input":
+      return "Embedding failed because this file type is not supported by the configured embedding model.";
+    case "provider_unavailable":
+      return "Embedding failed because the provider was unavailable.";
+    case "invalid_response":
+      return "Embedding failed because the provider returned an invalid response.";
+    case "unknown":
+      return "Embedding failed for an unknown reason.";
+    default:
+      return null;
+  }
 }
 
 function FileStatusCell({
@@ -125,6 +160,7 @@ function FileStatusCell({
       processingStatus={current.processingStatus}
       embeddingStatus={current.embeddingStatus}
       processingError={current.processingError}
+      embeddingError={current.embeddingError}
     />
   );
 }

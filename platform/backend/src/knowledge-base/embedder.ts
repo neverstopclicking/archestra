@@ -1,13 +1,17 @@
 import { addNomicTaskPrefix, EMBEDDING_BATCH_SIZE } from "@shared";
 import logger from "@/logging";
 import { KbChunkModel, KbDocumentModel } from "@/models";
+import type { EmbeddingError } from "@/types";
 import {
+  AzureEmbeddingError,
   callEmbedding,
   type EmbeddingApiResponse,
   type EmbeddingInput,
+  GeminiEmbeddingError,
   getEmbeddingDiscriminator,
   getEmbeddingRetryDelayMs,
   isRetryableEmbeddingError,
+  OpenAIEmbeddingError,
 } from "./embedding-clients";
 import {
   buildEmbeddingInteraction,
@@ -40,7 +44,10 @@ class EmbeddingService {
       return;
     }
 
-    await KbDocumentModel.update(documentId, { embeddingStatus: "processing" });
+    await KbDocumentModel.update(documentId, {
+      embeddingStatus: "processing",
+      embeddingError: null,
+    });
 
     try {
       const chunks = await KbChunkModel.findByDocument(documentId);
@@ -48,6 +55,7 @@ class EmbeddingService {
       if (chunks.length === 0) {
         await KbDocumentModel.update(documentId, {
           embeddingStatus: "completed",
+          embeddingError: null,
           chunkCount: 0,
         });
         return;
@@ -81,6 +89,7 @@ class EmbeddingService {
 
       await KbDocumentModel.update(documentId, {
         embeddingStatus: "completed",
+        embeddingError: null,
         chunkCount: chunks.length,
       });
 
@@ -91,6 +100,7 @@ class EmbeddingService {
     } catch (error) {
       await KbDocumentModel.update(documentId, {
         embeddingStatus: "failed",
+        embeddingError: getEmbeddingErrorCode(error),
       });
       logger.error(
         {
@@ -151,6 +161,7 @@ class EmbeddingService {
 
       await KbDocumentModel.update(documentId, {
         embeddingStatus: "processing",
+        embeddingError: null,
       });
 
       const chunks = await KbChunkModel.findByDocument(documentId);
@@ -158,6 +169,7 @@ class EmbeddingService {
       if (chunks.length === 0) {
         await KbDocumentModel.update(documentId, {
           embeddingStatus: "completed",
+          embeddingError: null,
           chunkCount: 0,
         });
         continue;
@@ -187,6 +199,7 @@ class EmbeddingService {
       for (const { documentId } of docChunkMap) {
         await KbDocumentModel.update(documentId, {
           embeddingStatus: "pending",
+          embeddingError: null,
         });
       }
       return;
@@ -194,7 +207,7 @@ class EmbeddingService {
 
     const ctx = orgConfig.config;
     const embeddingResults = new Map<string, number[]>();
-    const failedChunkIds = new Set<string>();
+    const failedChunkErrors = new Map<string, EmbeddingError>();
 
     for (let i = 0; i < allChunks.length; i += EMBEDDING_BATCH_SIZE) {
       const batch = allChunks.slice(i, i + EMBEDDING_BATCH_SIZE);
@@ -212,6 +225,7 @@ class EmbeddingService {
           embeddingResults.set(batch[j].chunkId, response.data[j].embedding);
         }
       } catch (error) {
+        const embeddingError = getEmbeddingErrorCode(error);
         logger.error(
           {
             runId: connectorRunId,
@@ -222,7 +236,7 @@ class EmbeddingService {
           "[Embedder] Batch embedding API call failed",
         );
         for (const chunk of batch) {
-          failedChunkIds.add(chunk.chunkId);
+          failedChunkErrors.set(chunk.chunkId, embeddingError);
         }
       }
     }
@@ -236,10 +250,13 @@ class EmbeddingService {
     }
 
     for (const { documentId, chunkIds, chunkCount } of docChunkMap) {
-      const anyFailed = chunkIds.some((id) => failedChunkIds.has(id));
-      if (anyFailed) {
+      const embeddingError = chunkIds
+        .map((id) => failedChunkErrors.get(id))
+        .find((error): error is EmbeddingError => Boolean(error));
+      if (embeddingError) {
         await KbDocumentModel.update(documentId, {
           embeddingStatus: "failed",
+          embeddingError,
         });
         logger.error(
           { documentId, runId: connectorRunId },
@@ -248,6 +265,7 @@ class EmbeddingService {
       } else {
         await KbDocumentModel.update(documentId, {
           embeddingStatus: "completed",
+          embeddingError: null,
           chunkCount,
         });
         logger.info(
@@ -317,6 +335,48 @@ class EmbeddingService {
 }
 
 export const embeddingService = new EmbeddingService();
+
+export function getEmbeddingErrorCode(error: unknown): EmbeddingError {
+  if (
+    error instanceof AzureEmbeddingError ||
+    error instanceof GeminiEmbeddingError ||
+    error instanceof OpenAIEmbeddingError
+  ) {
+    if (error.status === 401 || error.status === 403) return "auth_error";
+    if (error.status === 429) return "rate_limited";
+    if (error.status >= 500) return "provider_unavailable";
+
+    const message = error.message.toLowerCase();
+    if (message.includes("image") || message.includes("unsupported")) {
+      return "unsupported_input";
+    }
+    if (
+      message.includes("dimension") ||
+      message.includes("model") ||
+      message.includes("deployment")
+    ) {
+      return "model_or_dimension_mismatch";
+    }
+  }
+
+  if (error instanceof Error) {
+    const code =
+      "code" in error ? (error as Error & { code?: string }).code : "";
+    if (typeof code === "string" && code.length > 0) {
+      return "provider_unavailable";
+    }
+
+    const message = error.message.toLowerCase();
+    if (message.includes("dimension") || message.includes("vector")) {
+      return "model_or_dimension_mismatch";
+    }
+    if (message.includes("returned") || message.includes("response")) {
+      return "invalid_response";
+    }
+  }
+
+  return "unknown";
+}
 
 // ===== Internal helpers =====
 
